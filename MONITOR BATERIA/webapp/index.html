@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Mitsubishi Battery Monitor</title>
+    
+    <!-- Librerías Externas -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        :root {
+            --mitsu-red: #E60012;
+            --dark-bg: #121212;
+            --text-color: #E0E0E0;
+        }
+
+        body {
+            background-color: var(--dark-bg);
+            color: var(--text-color);
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .glass-panel {
+            background: rgba(30, 30, 30, 0.75);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+        }
+
+        /* Botones estilo automotriz */
+        .control-btn {
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            position: relative;
+            overflow: hidden;
+            border: 1px solid #333;
+        }
+        .control-btn:active { transform: scale(0.96); }
+        .control-btn.active {
+            background: linear-gradient(135deg, #b9000e 0%, #E60012 100%);
+            border-color: #ff4d5a;
+            box-shadow: 0 0 20px rgba(230, 0, 18, 0.3);
+            color: white;
+        }
+        .control-btn.inactive { background: #222; color: #777; }
+
+        /* Indicador Voltaje */
+        .voltage-display {
+            font-feature-settings: "tnum";
+            font-variant-numeric: tabular-nums;
+            text-shadow: 0 0 15px rgba(255, 255, 255, 0.15);
+        }
+
+        .nav-item.active { color: var(--mitsu-red); border-top: 2px solid var(--mitsu-red); background: linear-gradient(to bottom, rgba(230,0,18,0.05), transparent); }
+        #map { height: 100%; width: 100%; border-radius: 12px; z-index: 1; }
+        ::-webkit-scrollbar { width: 0px; background: transparent; }
+    </style>
+</head>
+<body class="h-screen flex flex-col justify-between select-none">
+
+    <!-- HEADER -->
+    <header class="flex justify-between items-center p-4 pt-6 glass-panel mx-2 mt-2 sticky top-2 z-50">
+        <div class="flex items-center gap-4">
+            <img src="https://upload.wikimedia.org/wikipedia/commons/5/5a/Mitsubishi_logo.svg" 
+                 alt="Mitsubishi Motors" 
+                 class="w-10 h-10 drop-shadow-[0_0_5px_rgba(230,0,18,0.5)]">
+            <div>
+                <h1 class="text-lg font-bold tracking-widest text-white">MITSUBISHI</h1>
+                <p class="text-[10px] text-gray-400 uppercase tracking-widest">Connect Pro</p>
+            </div>
+        </div>
+        
+        <div class="flex flex-col items-end">
+            <div id="connection-badge" class="flex items-center gap-2 bg-black/40 px-3 py-1.5 rounded-full border border-white/10">
+                <span id="conn-dot" class="w-2 h-2 rounded-full bg-red-600 transition-colors duration-300"></span>
+                <span id="conn-text" class="text-[10px] font-bold text-gray-400">OFFLINE</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main class="flex-grow overflow-y-auto p-2 pb-24 relative">
+        
+        <!-- DASHBOARD -->
+        <div id="tab-dashboard" class="space-y-4 tab-content animate-fade">
+            <div class="glass-panel p-6 text-center relative overflow-hidden group">
+                <div class="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-red-500/50 to-transparent"></div>
+                <h2 class="text-gray-500 text-[10px] uppercase tracking-[0.2em] mb-2 font-bold">Estado Batería</h2>
+                <div class="flex justify-center items-baseline gap-1 my-2">
+                    <span id="volt-val" class="text-6xl font-black voltage-display text-white tracking-tighter">0.00</span>
+                    <span class="text-xl text-[var(--mitsu-red)] font-bold">V</span>
+                </div>
+                <div class="w-full bg-gray-800 h-1.5 rounded-full mt-4 overflow-hidden">
+                    <div id="volt-bar" class="h-full w-0 transition-all duration-700 ease-out bg-red-600"></div>
+                </div>
+                <div class="flex justify-between items-center mt-4 px-2">
+                    <p id="system-msg" class="text-xs font-mono text-yellow-500 truncate max-w-[200px]">Conectando...</p>
+                    <span id="last-update" class="text-[9px] text-gray-600 font-mono">--:--:--</span>
+                </div>
+            </div>
+
+            <!-- BOTONES -->
+            <div class="grid grid-cols-2 gap-3">
+                <button onclick="toggleRelay('LUCES')" id="btn-luces" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-3 h-28 group">
+                    <div class="p-3 rounded-full bg-white/5 group-hover:bg-white/10 transition-colors">
+                        <i class="fa-solid fa-lightbulb text-xl"></i>
+                    </div>
+                    <span class="font-bold text-xs tracking-wider">LUCES</span>
+                </button>
+                <button onclick="toggleRelay('ACC')" id="btn-acc" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-3 h-28 group">
+                    <div class="p-3 rounded-full bg-white/5 group-hover:bg-white/10 transition-colors">
+                        <i class="fa-solid fa-music text-xl"></i>
+                    </div>
+                    <span class="font-bold text-xs tracking-wider">ACC / RADIO</span>
+                </button>
+                <button onclick="toggleRelay('MAIN')" id="btn-main" class="control-btn inactive p-4 rounded-xl col-span-2 flex flex-row items-center justify-center gap-6 h-20 border-l-4 border-l-red-600">
+                    <i class="fa-solid fa-bolt text-2xl animate-pulse"></i>
+                    <div class="text-left">
+                        <span class="block font-black text-lg tracking-wide">IGNICIÓN</span>
+                        <span class="block text-[10px] text-white/50">SISTEMA PRINCIPAL</span>
+                    </div>
+                </button>
+            </div>
+
+            <!-- MODOS -->
+            <div class="glass-panel p-4">
+                <div class="flex items-center justify-between mb-3">
+                    <h3 class="text-[10px] text-gray-400 uppercase font-bold flex items-center gap-2">
+                        <i class="fa-solid fa-shield-halved"></i> Seguridad
+                    </h3>
+                </div>
+                <div class="flex bg-black/40 p-1 rounded-lg border border-white/5">
+                    <button onclick="setMode('AUTO')" id="mode-auto" class="flex-1 py-2 text-[10px] font-bold rounded bg-gray-700 text-gray-300 transition-all">AUTO</button>
+                    <button onclick="setMode('FORZAR')" id="mode-force" class="flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all">MANUAL</button>
+                </div>
+                <div class="mt-4 flex items-center justify-between border-t border-white/5 pt-3">
+                    <div class="flex items-center gap-2">
+                        <i class="fa-solid fa-satellite-dish text-gray-500 text-xs"></i>
+                        <span class="text-xs text-gray-300 font-medium">Rastreo GPS</span>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input type="checkbox" id="gps-toggle" class="sr-only peer" onchange="toggleGPS()">
+                        <div class="w-9 h-5 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--mitsu-red)]"></div>
+                    </label>
+                </div>
+            </div>
+        </div>
+
+        <!-- GRÁFICA -->
+        <div id="tab-chart" class="space-y-4 hidden tab-content h-full">
+            <div class="glass-panel p-2 h-[50vh] flex flex-col">
+                <div class="flex justify-between items-center p-2">
+                    <h3 class="text-xs text-gray-400 font-bold uppercase">Tendencia de Voltaje</h3>
+                    <span class="text-[10px] text-red-500 bg-red-500/10 px-2 py-0.5 rounded animate-pulse">LIVE</span>
+                </div>
+                <div class="flex-grow relative w-full h-full p-2">
+                    <canvas id="voltageChart"></canvas>
+                </div>
+            </div>
+            <div class="glass-panel p-4">
+                <h4 class="text-[10px] text-gray-500 uppercase mb-2">Diagnóstico</h4>
+                <div class="grid grid-cols-3 gap-2 text-center">
+                    <div class="bg-black/30 p-2 rounded"><div class="text-green-500 font-bold text-sm">>13.5V</div><div class="text-[9px] text-gray-500">Alternador</div></div>
+                    <div class="bg-black/30 p-2 rounded"><div class="text-yellow-500 font-bold text-sm">12.6V</div><div class="text-[9px] text-gray-500">100%</div></div>
+                    <div class="bg-black/30 p-2 rounded"><div class="text-red-500 font-bold text-sm">&lt;11.5V</div><div class="text-[9px] text-gray-500">Crítico</div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- MAPA -->
+        <div id="tab-map" class="space-y-4 hidden tab-content h-full flex flex-col">
+            <div class="glass-panel flex-grow p-1 relative h-[65vh] overflow-hidden">
+                <div id="map"></div>
+                <div class="absolute top-4 left-4 right-4 z-[999]">
+                    <div class="bg-black/80 backdrop-blur-md p-3 rounded-lg border border-gray-700 shadow-xl flex justify-between items-center">
+                        <div>
+                            <p class="text-[9px] text-gray-400 uppercase">Coordenadas</p>
+                            <p id="gps-coords-text" class="text-xs font-mono text-cyan-400">Esperando satélites...</p>
+                        </div>
+                        <button onclick="centerMap()" class="bg-blue-600/20 text-blue-400 p-2 rounded hover:bg-blue-600 hover:text-white transition-all"><i class="fa-solid fa-crosshairs"></i></button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- FOOTER NAV -->
+    <nav class="fixed bottom-0 w-full glass-panel border-t border-gray-800 pb-safe z-40">
+        <div class="flex justify-around items-center h-16">
+            <button onclick="switchTab('dashboard')" class="nav-item active flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
+                <i class="fa-solid fa-gauge-high text-lg mb-0.5"></i>
+                <span class="text-[9px] font-bold tracking-wide">CONTROL</span>
+            </button>
+            <button onclick="switchTab('chart')" class="nav-item flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
+                <i class="fa-solid fa-chart-line text-lg mb-0.5"></i>
+                <span class="text-[9px] font-bold tracking-wide">HISTORIAL</span>
+            </button>
+            <button onclick="switchTab('map')" class="nav-item flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
+                <i class="fa-solid fa-location-dot text-lg mb-0.5"></i>
+                <span class="text-[9px] font-bold tracking-wide">MAPA</span>
+            </button>
+        </div>
+    </nav>
+
+    <script>
+        const MQTT_BROKER = "wss://broker.hivemq.com:8884/mqtt";
+        const TOPIC_SUB_DATA = "vehiculo/monitor/data";
+        const TOPIC_PUB_CMD  = "vehiculo/monitor/control";
+
+        let client = null, chartInstance = null, mapInstance = null, markerInstance = null;
+        let lastStates = { l: false, a: false, m: false, g: false };
+
+        document.addEventListener('DOMContentLoaded', () => { initChart(); initMap(); connectMQTT(); });
+
+        function connectMQTT() {
+            updateConnStatus('connecting');
+            const clientId = "Mitsu_Web_" + Math.random().toString(16).substring(2, 8);
+            console.log(`Conectando a ${MQTT_BROKER}`);
+            client = mqtt.connect(MQTT_BROKER, { clientId: clientId, clean: true, keepalive: 60, reconnectPeriod: 5000 });
+            
+            client.on('connect', () => { 
+                console.log("MQTT Conectado"); updateConnStatus('online'); 
+                client.subscribe(TOPIC_SUB_DATA); 
+            });
+            client.on('message', (topic, message) => processMessage(message.toString()));
+            client.on('offline', () => updateConnStatus('offline'));
+            client.on('error', (err) => console.error(err));
+        }
+
+        function processMessage(rawPayload) {
+            try {
+                let cleanPayload = rawPayload.startsWith('{\\"') ? rawPayload.replace(/\\"/g, '"') : rawPayload;
+                const data = JSON.parse(cleanPayload);
+                console.log("RX:", data);
+                updateVoltageUI(parseFloat(data.v));
+                if (data.msg) document.getElementById('system-msg').innerText = data.msg;
+                document.getElementById('last-update').innerText = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+                
+                if (data.st) {
+                    updateBtnState('btn-luces', data.st.l); updateBtnState('btn-acc', data.st.a); updateBtnState('btn-main', data.st.m);
+                    lastStates = { l: !!data.st.l, a: !!data.st.a, m: !!data.st.m, g: !!data.st.g };
+                    document.getElementById('gps-toggle').checked = lastStates.g;
+                }
+                setModeUI(data.msg && data.msg.includes("MANUAL") ? 'FORZAR' : 'AUTO');
+                updateGpsInfo(lastStates.g, data.gps);
+            } catch (e) { console.error("Error parseando JSON", e); }
+        }
+
+        function updateGpsInfo(isOn, gpsString) {
+            const txt = document.getElementById('gps-coords-text');
+            if (!isOn) { txt.innerText = "Módulo GPS Apagado"; txt.className = "text-xs font-mono text-gray-500"; }
+            else if (!gpsString || gpsString === 'null') { txt.innerText = "Buscando satélites..."; txt.className = "text-xs font-mono text-yellow-500 animate-pulse"; }
+            else { updateMap(gpsString); }
+        }
+
+        function updateVoltageUI(volts) {
+            document.getElementById('volt-val').innerText = volts.toFixed(2);
+            updateChart(volts);
+            const bar = document.getElementById('volt-bar');
+            let pct = Math.max(0, Math.min(100, (volts - 11.0) * (100 / 3.5)));
+            bar.style.width = `${pct}%`;
+            bar.className = `h-full transition-all duration-500 shadow-[0_0_15px_${volts < 11.8 ? 'red' : (volts < 12.5 ? 'orange' : 'lime')}] ${volts < 11.8 ? 'bg-red-600' : (volts < 12.5 ? 'bg-yellow-500' : 'bg-green-500')}`;
+        }
+
+        function updateConnStatus(s) {
+            const dot = document.getElementById('conn-dot'), txt = document.getElementById('conn-text');
+            if(s === 'online') { dot.className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]"; txt.innerText="ONLINE"; txt.className="text-[10px] font-bold text-green-400"; }
+            else if(s === 'connecting') { dot.className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse"; txt.innerText="CONECTANDO"; txt.className="text-[10px] font-bold text-yellow-400"; }
+            else { dot.className="w-2 h-2 rounded-full bg-red-600"; txt.innerText="OFFLINE"; txt.className="text-[10px] font-bold text-gray-400"; }
+        }
+
+        function updateBtnState(id, active) { 
+            const btn = document.getElementById(id); 
+            if(active) { btn.classList.remove('inactive'); btn.classList.add('active'); } 
+            else { btn.classList.remove('active'); btn.classList.add('inactive'); } 
+        }
+        function setModeUI(m) { 
+            document.getElementById('mode-auto').className = m === 'AUTO' ? "flex-1 py-2 text-[10px] font-bold rounded bg-green-700 text-white shadow-lg transition-all" : "flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all";
+            document.getElementById('mode-force').className = m === 'FORZAR' ? "flex-1 py-2 text-[10px] font-bold rounded bg-red-600 text-white shadow-lg transition-all" : "flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all";
+        }
+        function switchTab(t) { 
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden')); 
+            document.getElementById(`tab-${t}`).classList.remove('hidden'); 
+            document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+            document.querySelector(`button[onclick="switchTab('${t}')"]`).classList.add('active');
+            if(t === 'map' && mapInstance) setTimeout(() => mapInstance.invalidateSize(), 200);
+        }
+        function sendCommand(cmd) { if(client && client.connected) client.publish(TOPIC_PUB_CMD, cmd); else alert("Sin conexión"); }
+        function toggleRelay(t) { let c = false; if(t==='LUCES')c=lastStates.l; if(t==='ACC')c=lastStates.a; if(t==='MAIN')c=lastStates.m; sendCommand(t + (c?"_OFF":"_ON")); }
+        function toggleGPS() { sendCommand(document.getElementById('gps-toggle').checked ? "STATUS_GPS_ON" : "STATUS_GPS_OFF"); }
+        function setMode(m) { if(m==='AUTO') sendCommand("MODO_AUTO"); else if(confirm("¿Forzar manual?")) sendCommand("FORZAR_ON"); }
+        
+        function initChart() {
+            const ctx = document.getElementById('voltageChart').getContext('2d');
+            const gradient = ctx.createLinearGradient(0, 0, 0, 300);
+            gradient.addColorStop(0, 'rgba(230, 0, 18, 0.4)');
+            gradient.addColorStop(1, 'rgba(230, 0, 18, 0.0)');
+
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: [],
+                    datasets: [{
+                        label: 'V',
+                        data: [],
+                        borderColor: '#E60012',
+                        backgroundColor: gradient,
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        pointHoverRadius: 4,
+                        fill: true,
+                        tension: 0.4
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: { legend: { display: false } },
+                    scales: {
+                        x: { 
+                            display: true, // AHORA SE MUESTRA EL EJE X
+                            grid: { display: false },
+                            ticks: { 
+                                color: '#666', 
+                                font: { size: 9 },
+                                maxTicksLimit: 6,
+                                maxRotation: 0 
+                            }
+                        },
+                        y: { 
+                            min: 10, max: 15, 
+                            grid: { color: '#333', drawBorder: false },
+                            ticks: { color: '#666', font: { size: 10 } } 
+                        }
+                    },
+                    animation: false
+                }
+            });
+        }
+
+        function updateChart(v) { 
+            const now = new Date();
+            // Formato de hora corto para la gráfica
+            const timeStr = now.getHours() + ':' + now.getMinutes().toString().padStart(2, '0') + ':' + now.getSeconds().toString().padStart(2, '0');
+            
+            if(chartInstance.data.labels.length > 50) { 
+                chartInstance.data.labels.shift(); 
+                chartInstance.data.datasets[0].data.shift(); 
+            }
+            chartInstance.data.labels.push(timeStr); 
+            chartInstance.data.datasets[0].data.push(v); 
+            chartInstance.update(); 
+        }
+
+        function initMap() { mapInstance = L.map('map', {zoomControl: false}).setView([-16.5, -68.15], 12); L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {attribution: '', maxZoom: 19}).addTo(mapInstance); }
+        function updateMap(gps) {
+            if(!gps || gps==='null' || gps.length<5) return;
+            const [lat, lon] = gps.split(',').map(parseFloat);
+            if(!isNaN(lat) && !isNaN(lon)) {
+                document.getElementById('gps-coords-text').innerText = `${lat.toFixed(5)}, ${lon.toFixed(5)}`; document.getElementById('gps-coords-text').className = "text-xs font-mono text-cyan-400";
+                const pos = [lat, lon];
+                if(!markerInstance) { 
+                    markerInstance = L.marker(pos, {icon: L.divIcon({className: 'c-icon', html: "<div style='background-color:#E60012;width:12px;height:12px;border-radius:50%;border:2px solid white;box-shadow:0 0 10px red;'></div>", iconSize: [12,12], iconAnchor: [6,6]})}).addTo(mapInstance); 
+                    mapInstance.setView(pos, 15); 
+                } else markerInstance.setLatLng(pos);
+            }
+        }
+        function centerMap() { if(markerInstance) mapInstance.setView(markerInstance.getLatLng(), 16); }
+    </script>
+</body>
+</html>
