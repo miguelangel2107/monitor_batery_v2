@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Mitsubishi Battery Monitor</title>
+    <title>Mitsubishi - Gestión Energética y Rutas</title>
     
     <!-- Librerías Externas -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -12,6 +12,174 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, doc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyDvyQs8bQi8lEuMZGDo22iQNifpneEVYxA",
+            authDomain: "mitsu-monitor.firebaseapp.com",
+            projectId: "mitsu-monitor",
+            storageBucket: "mitsu-monitor.firebasestorage.app",
+            messagingSenderId: "831221626928",
+            appId: "1:831221626928:web:4449c38895e1bcbde055f5",
+            measurementId: "G-1Q45M2SJMH"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = "mitsu-monitor"; 
+
+        window.firebaseDB = db;
+        window.appId = appId;
+        window.cachedRoutes = []; 
+
+        const loginScreen = document.getElementById('login-screen');
+        const appContent = document.getElementById('app-content');
+        const emailInput = document.getElementById('email');
+        const passwordInput = document.getElementById('password');
+        const loginBtn = document.getElementById('login-btn');
+        const logoutBtn = document.getElementById('logout-btn');
+        const errorMsg = document.getElementById('login-error');
+
+        if(loginBtn) {
+            loginBtn.addEventListener('click', async () => {
+                const email = emailInput.value;
+                const password = passwordInput.value;
+                errorMsg.classList.add('hidden');
+                loginBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> AUTENTICANDO...';
+
+                try {
+                    await signInWithEmailAndPassword(auth, email, password);
+                } catch (error) {
+                    console.error("Auth Error:", error);
+                    errorMsg.textContent = "Error: Verifica tu email/contraseña o la conexión.";
+                    errorMsg.classList.remove('hidden');
+                    loginBtn.innerHTML = 'INICIAR SESIÓN';
+                }
+            });
+        }
+
+        if(logoutBtn) {
+            logoutBtn.addEventListener('click', () => {
+                signOut(auth).then(() => location.reload());
+            });
+        }
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                loginScreen.style.opacity = '0';
+                setTimeout(() => {
+                    loginScreen.classList.add('hidden');
+                    appContent.classList.remove('hidden');
+                    setTimeout(() => {
+                        appContent.style.opacity = '1';
+                        window.startAppLogic(user.uid); 
+                        initRouteHistory(user.uid);
+                    }, 100);
+                }, 500);
+            } else {
+                appContent.classList.add('hidden');
+                loginScreen.classList.remove('hidden');
+                setTimeout(() => loginScreen.style.opacity = '1', 10);
+            }
+        });
+
+        // Historial de Rutas - Listener de Firestore
+        function initRouteHistory(userId) {
+            const list = document.getElementById('routes-list');
+            const timeoutId = setTimeout(() => {
+                if(list.innerHTML.includes("Sincronizando")) {
+                    list.innerHTML = '<div class="text-center py-10 text-red-400 text-xs italic">No se pudo conectar o la lista está vacía.<br>Verifica que creaste la base de datos en la consola.</div>';
+                }
+            }, 8000);
+
+            try {
+                const routesRef = collection(db, 'artifacts', appId, 'users', userId, 'routes');
+                
+                onSnapshot(routesRef, (snapshot) => {
+                    clearTimeout(timeoutId); 
+                    const routes = [];
+                    snapshot.forEach(doc => routes.push({ id: doc.id, ...doc.data() }));
+                    
+                    window.cachedRoutes = routes.sort((a, b) => b.timestamp - a.timestamp);
+                    window.renderRoutes(window.cachedRoutes);
+                    
+                    // Actualizar puntos en el mapa automáticamente
+                    window.renderMapPoints();
+                    
+                }, (error) => {
+                    console.error("Firestore Error:", error);
+                    list.innerHTML = `<div class="text-center py-10 text-red-500 text-xs">Error de Permisos: ${error.code}</div>`;
+                });
+            } catch (e) {
+                console.error("Error inicializando rutas:", e);
+            }
+        }
+
+        // Función global para guardar coordenada (Permite timestamp personalizado para historiales)
+        window.savePosition = async (lat, lon, customTimeStr = null, engineStatus = null) => {
+            const user = auth.currentUser;
+            if (!user) return;
+
+            try {
+                const routesRef = collection(db, 'artifacts', appId, 'users', user.uid, 'routes');
+                
+                const now = Date.now();
+                const dateStr = customTimeStr ? customTimeStr : new Date().toLocaleString();
+                
+                // Si es historial importado, mostramos el estado del motor
+                const extraInfo = engineStatus !== null ? (engineStatus ? " (Motor ON)" : " (Motor OFF)") : "";
+
+                await addDoc(routesRef, {
+                    lat: lat,
+                    lon: lon,
+                    timestamp: now, // Usamos Date.now para ordenamiento interno
+                    dateStr: dateStr + extraInfo
+                });
+
+                if (window.cachedRoutes && window.cachedRoutes.length >= 50) {
+                    const itemsToDelete = window.cachedRoutes.slice(49);
+                    itemsToDelete.forEach(async (item) => {
+                        if(item.id) {
+                            await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'routes', item.id));
+                        }
+                    });
+                }
+
+            } catch (e) {
+                console.error("Error al guardar/limpiar ruta:", e);
+            }
+        };
+
+        window.app.clearHistory = async () => {
+            const user = auth.currentUser;
+            if (!user || !window.cachedRoutes.length) return;
+            
+            if(!confirm("¿Estás seguro de borrar todo el historial de rutas?")) return;
+
+            const btn = document.getElementById('btn-trash');
+            const originalHtml = btn.innerHTML;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+
+            try {
+                const promises = window.cachedRoutes.map(item => 
+                    deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'routes', item.id))
+                );
+                await Promise.all(promises);
+                alert("Historial borrado correctamente.");
+            } catch (e) {
+                console.error("Error borrando historial:", e);
+                alert("Hubo un error al borrar.");
+            } finally {
+                btn.innerHTML = originalHtml;
+            }
+        };
+    </script>
 
     <style>
         :root {
@@ -24,7 +192,7 @@
             background-color: var(--dark-bg);
             color: var(--text-color);
             font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-            overflow-x: hidden;
+            overflow: hidden;
             -webkit-tap-highlight-color: transparent;
         }
 
@@ -37,7 +205,18 @@
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
         }
 
-        /* Botones estilo automotriz */
+        .auth-input {
+            background: rgba(0,0,0,0.5);
+            border: 1px solid #333;
+            color: white;
+            transition: all 0.3s ease;
+        }
+        .auth-input:focus {
+            border-color: var(--mitsu-red);
+            box-shadow: 0 0 10px rgba(230, 0, 18, 0.2);
+            outline: none;
+        }
+
         .control-btn {
             transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
             position: relative;
@@ -53,328 +232,568 @@
         }
         .control-btn.inactive { background: #222; color: #777; }
 
-        /* Indicador Voltaje */
         .voltage-display {
             font-feature-settings: "tnum";
             font-variant-numeric: tabular-nums;
             text-shadow: 0 0 15px rgba(255, 255, 255, 0.15);
         }
 
+        /* Animación para alerta roja */
+        @keyframes pulse-red {
+            0% { background-color: rgba(230, 0, 18, 0.2); }
+            50% { background-color: rgba(230, 0, 18, 0.6); }
+            100% { background-color: rgba(230, 0, 18, 0.2); }
+        }
+        .alert-active {
+            animation: pulse-red 1.5s infinite;
+            border: 1px solid var(--mitsu-red);
+        }
+
         .nav-item.active { color: var(--mitsu-red); border-top: 2px solid var(--mitsu-red); background: linear-gradient(to bottom, rgba(230,0,18,0.05), transparent); }
         #map { height: 100%; width: 100%; border-radius: 12px; z-index: 1; }
-        ::-webkit-scrollbar { width: 0px; background: transparent; }
+        #login-screen, #app-content { transition: opacity 0.5s ease-in-out; }
+        
+        .route-card {
+            background: rgba(255,255,255,0.03);
+            border: 1px solid rgba(255,255,255,0.05);
+            transition: all 0.2s;
+        }
+        .route-card:active { background: rgba(230,0,18,0.1); border-color: var(--mitsu-red); }
+
+        /* Estilo Scrollbar logs */
+        .logs-container::-webkit-scrollbar { width: 4px; }
+        .logs-container::-webkit-scrollbar-thumb { background: #444; border-radius: 2px; }
+        .logs-container::-webkit-scrollbar-track { background: transparent; }
+        
+        /* Estilo Popup Leaflet */
+        .leaflet-popup-content-wrapper { background: rgba(20,20,20,0.95); backdrop-filter: blur(4px); border-radius: 8px; border: 1px solid #444; }
+        .leaflet-popup-tip { background: rgba(20,20,20,0.95); }
     </style>
 </head>
-<body class="h-screen flex flex-col justify-between select-none">
+<body class="h-screen w-screen relative">
 
-    <!-- HEADER -->
-    <header class="flex justify-between items-center p-4 pt-6 glass-panel mx-2 mt-2 sticky top-2 z-50">
-        <div class="flex items-center gap-4">
-            <img src="https://upload.wikimedia.org/wikipedia/commons/5/5a/Mitsubishi_logo.svg" 
-                 alt="Mitsubishi Motors" 
-                 class="w-10 h-10 drop-shadow-[0_0_5px_rgba(230,0,18,0.5)]">
-            <div>
-                <h1 class="text-lg font-bold tracking-widest text-white">MITSUBISHI</h1>
-                <p class="text-[10px] text-gray-400 uppercase tracking-widest">Connect Pro</p>
+    <!-- LOGIN -->
+    <div id="login-screen" class="absolute inset-0 z-50 flex flex-col items-center justify-center p-6 bg-gradient-to-br from-black via-[#1a0000] to-black">
+        <div class="glass-panel p-8 w-full max-w-md flex flex-col gap-6 relative overflow-hidden">
+            <div class="absolute top-0 left-0 w-full h-1 bg-[var(--mitsu-red)]"></div>
+            <div class="text-center">
+                <img src="https://upload.wikimedia.org/wikipedia/commons/5/5a/Mitsubishi_logo.svg" class="w-16 h-16 mx-auto mb-4 drop-shadow-[0_0_15px_rgba(230,0,18,0.4)]">
+                <h1 class="text-2xl font-black tracking-widest text-white uppercase">Mitsubishi</h1>
+                <p class="text-[10px] text-[var(--mitsu-red)] font-bold tracking-[0.3em] uppercase">Gestión Energética Segura</p>
             </div>
+            <div class="space-y-4">
+                <input type="email" id="email" placeholder="Email Autorizado" class="auth-input w-full p-3 rounded-lg text-sm">
+                <input type="password" id="password" placeholder="Contraseña" class="auth-input w-full p-3 rounded-lg text-sm">
+            </div>
+            <div id="login-error" class="hidden text-red-500 text-xs text-center font-bold bg-red-500/10 p-2 rounded"></div>
+            <button id="login-btn" class="w-full bg-[var(--mitsu-red)] text-white font-bold py-3 rounded-lg text-sm tracking-widest uppercase active:scale-95 transition-all">Iniciar Sesión</button>
         </div>
+    </div>
+
+    <!-- APP -->
+    <div id="app-content" class="hidden opacity-0 h-full flex flex-col justify-between select-none">
         
-        <div class="flex flex-col items-end">
-            <div id="connection-badge" class="flex items-center gap-2 bg-black/40 px-3 py-1.5 rounded-full border border-white/10">
-                <span id="conn-dot" class="w-2 h-2 rounded-full bg-red-600 transition-colors duration-300"></span>
-                <span id="conn-text" class="text-[10px] font-bold text-gray-400">OFFLINE</span>
-            </div>
-        </div>
-    </header>
-
-    <!-- MAIN CONTENT -->
-    <main class="flex-grow overflow-y-auto p-2 pb-24 relative">
-        
-        <!-- DASHBOARD -->
-        <div id="tab-dashboard" class="space-y-4 tab-content animate-fade">
-            <div class="glass-panel p-6 text-center relative overflow-hidden group">
-                <div class="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-red-500/50 to-transparent"></div>
-                <h2 class="text-gray-500 text-[10px] uppercase tracking-[0.2em] mb-2 font-bold">Estado Batería</h2>
-                <div class="flex justify-center items-baseline gap-1 my-2">
-                    <span id="volt-val" class="text-6xl font-black voltage-display text-white tracking-tighter">0.00</span>
-                    <span class="text-xl text-[var(--mitsu-red)] font-bold">V</span>
-                </div>
-                <div class="w-full bg-gray-800 h-1.5 rounded-full mt-4 overflow-hidden">
-                    <div id="volt-bar" class="h-full w-0 transition-all duration-700 ease-out bg-red-600"></div>
-                </div>
-                <div class="flex justify-between items-center mt-4 px-2">
-                    <p id="system-msg" class="text-xs font-mono text-yellow-500 truncate max-w-[200px]">Conectando...</p>
-                    <span id="last-update" class="text-[9px] text-gray-600 font-mono">--:--:--</span>
+        <header class="flex justify-between items-center p-4 pt-6 glass-panel mx-2 mt-2 sticky top-2 z-40">
+            <div class="flex items-center gap-3">
+                <img src="https://upload.wikimedia.org/wikipedia/commons/5/5a/Mitsubishi_logo.svg" class="w-8 h-8">
+                <div>
+                    <h1 class="text-sm font-bold tracking-widest text-white">MITSUBISHI</h1>
+                    <p class="text-[8px] text-gray-400 uppercase tracking-widest">Monitor Remoto</p>
                 </div>
             </div>
+            <div class="flex flex-col items-end gap-1">
+                <div class="flex items-center gap-2 bg-black/40 px-2 py-1 rounded-full border border-white/5">
+                    <span id="conn-dot" class="w-1.5 h-1.5 rounded-full bg-red-600"></span>
+                    <span id="conn-text" class="text-[8px] font-bold text-gray-400">OFFLINE</span>
+                </div>
+                <button id="logout-btn" class="text-[8px] text-red-500 font-bold underline">SALIR</button>
+            </div>
+        </header>
 
-            <!-- BOTONES -->
-            <div class="grid grid-cols-2 gap-3">
-                <button onclick="toggleRelay('LUCES')" id="btn-luces" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-3 h-28 group">
-                    <div class="p-3 rounded-full bg-white/5 group-hover:bg-white/10 transition-colors">
-                        <i class="fa-solid fa-lightbulb text-xl"></i>
+        <main class="flex-grow overflow-y-auto p-2 pb-24 relative">
+            
+            <!-- ALERTA CRÍTICA (Inicialmente oculta) -->
+            <div id="alert-banner" class="hidden mb-2 p-3 rounded-xl bg-red-900/80 border border-red-500 text-center animate-pulse">
+                <i class="fa-solid fa-triangle-exclamation text-red-200 text-xl mb-1"></i>
+                <p id="alert-text" class="text-white font-black text-xs uppercase tracking-widest">ALERTA DEL SISTEMA</p>
+            </div>
+
+            <!-- DASHBOARD -->
+            <div id="tab-dashboard" class="space-y-4 tab-content animate-fade">
+                
+                <!-- BATERÍA -->
+                <div class="glass-panel p-6 text-center relative overflow-hidden">
+                    <h2 class="text-gray-500 text-[10px] uppercase tracking-widest mb-2">Estado Batería</h2>
+                    <div class="flex justify-center items-baseline gap-1 my-2">
+                        <span id="volt-val" class="text-6xl font-black voltage-display text-white">0.00</span>
+                        <span class="text-xl text-[var(--mitsu-red)] font-bold">V</span>
                     </div>
-                    <span class="font-bold text-xs tracking-wider">LUCES</span>
-                </button>
-                <button onclick="toggleRelay('ACC')" id="btn-acc" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-3 h-28 group">
-                    <div class="p-3 rounded-full bg-white/5 group-hover:bg-white/10 transition-colors">
-                        <i class="fa-solid fa-music text-xl"></i>
+                    <div class="w-full bg-gray-800 h-1.5 rounded-full mt-4 overflow-hidden">
+                        <div id="volt-bar" class="h-full w-0 bg-red-600 transition-all duration-700"></div>
                     </div>
-                    <span class="font-bold text-xs tracking-wider">ACC / RADIO</span>
-                </button>
-                <button onclick="toggleRelay('MAIN')" id="btn-main" class="control-btn inactive p-4 rounded-xl col-span-2 flex flex-row items-center justify-center gap-6 h-20 border-l-4 border-l-red-600">
-                    <i class="fa-solid fa-bolt text-2xl animate-pulse"></i>
-                    <div class="text-left">
-                        <span class="block font-black text-lg tracking-wide">IGNICIÓN</span>
-                        <span class="block text-[10px] text-white/50">SISTEMA PRINCIPAL</span>
-                    </div>
-                </button>
-            </div>
+                </div>
 
-            <!-- MODOS -->
-            <div class="glass-panel p-4">
-                <div class="flex items-center justify-between mb-3">
-                    <h3 class="text-[10px] text-gray-400 uppercase font-bold flex items-center gap-2">
-                        <i class="fa-solid fa-shield-halved"></i> Seguridad
-                    </h3>
-                </div>
-                <div class="flex bg-black/40 p-1 rounded-lg border border-white/5">
-                    <button onclick="setMode('AUTO')" id="mode-auto" class="flex-1 py-2 text-[10px] font-bold rounded bg-gray-700 text-gray-300 transition-all">AUTO</button>
-                    <button onclick="setMode('FORZAR')" id="mode-force" class="flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all">MANUAL</button>
-                </div>
-                <div class="mt-4 flex items-center justify-between border-t border-white/5 pt-3">
-                    <div class="flex items-center gap-2">
-                        <i class="fa-solid fa-satellite-dish text-gray-500 text-xs"></i>
-                        <span class="text-xs text-gray-300 font-medium">Rastreo GPS</span>
-                    </div>
-                    <label class="relative inline-flex items-center cursor-pointer">
-                        <input type="checkbox" id="gps-toggle" class="sr-only peer" onchange="toggleGPS()">
-                        <div class="w-9 h-5 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[var(--mitsu-red)]"></div>
-                    </label>
-                </div>
-            </div>
-        </div>
-
-        <!-- GRÁFICA -->
-        <div id="tab-chart" class="space-y-4 hidden tab-content h-full">
-            <div class="glass-panel p-2 h-[50vh] flex flex-col">
-                <div class="flex justify-between items-center p-2">
-                    <h3 class="text-xs text-gray-400 font-bold uppercase">Tendencia de Voltaje</h3>
-                    <span class="text-[10px] text-red-500 bg-red-500/10 px-2 py-0.5 rounded animate-pulse">LIVE</span>
-                </div>
-                <div class="flex-grow relative w-full h-full p-2">
-                    <canvas id="voltageChart"></canvas>
-                </div>
-            </div>
-            <div class="glass-panel p-4">
-                <h4 class="text-[10px] text-gray-500 uppercase mb-2">Diagnóstico</h4>
-                <div class="grid grid-cols-3 gap-2 text-center">
-                    <div class="bg-black/30 p-2 rounded"><div class="text-green-500 font-bold text-sm">>13.5V</div><div class="text-[9px] text-gray-500">Alternador</div></div>
-                    <div class="bg-black/30 p-2 rounded"><div class="text-yellow-500 font-bold text-sm">12.6V</div><div class="text-[9px] text-gray-500">100%</div></div>
-                    <div class="bg-black/30 p-2 rounded"><div class="text-red-500 font-bold text-sm">&lt;11.5V</div><div class="text-[9px] text-gray-500">Crítico</div></div>
-                </div>
-            </div>
-        </div>
-
-        <!-- MAPA -->
-        <div id="tab-map" class="space-y-4 hidden tab-content h-full flex flex-col">
-            <div class="glass-panel flex-grow p-1 relative h-[65vh] overflow-hidden">
-                <div id="map"></div>
-                <div class="absolute top-4 left-4 right-4 z-[999]">
-                    <div class="bg-black/80 backdrop-blur-md p-3 rounded-lg border border-gray-700 shadow-xl flex justify-between items-center">
-                        <div>
-                            <p class="text-[9px] text-gray-400 uppercase">Coordenadas</p>
-                            <p id="gps-coords-text" class="text-xs font-mono text-cyan-400">Esperando satélites...</p>
+                <!-- CONTROLES -->
+                <div class="grid grid-cols-2 gap-3">
+                    <button onclick="window.app.toggleRelay('LUCES')" id="btn-luces" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-2 h-24">
+                        <i class="fa-solid fa-lightbulb text-lg"></i>
+                        <span class="font-bold text-[10px]">LUCES</span>
+                    </button>
+                    <button onclick="window.app.toggleRelay('ACC')" id="btn-acc" class="control-btn inactive p-4 rounded-xl flex flex-col items-center justify-center gap-2 h-24">
+                        <i class="fa-solid fa-music text-lg"></i>
+                        <span class="font-bold text-[10px]">ACC / RADIO</span>
+                    </button>
+                    <button onclick="window.app.toggleRelay('MAIN')" id="btn-main" class="control-btn inactive p-4 rounded-xl col-span-2 flex items-center justify-center gap-4 h-16 border-l-4 border-l-red-600">
+                        <i class="fa-solid fa-bolt text-xl"></i>
+                        <div class="text-left">
+                            <span class="block font-black text-md">IGNICIÓN PRINCIPAL</span>
                         </div>
-                        <button onclick="centerMap()" class="bg-blue-600/20 text-blue-400 p-2 rounded hover:bg-blue-600 hover:text-white transition-all"><i class="fa-solid fa-crosshairs"></i></button>
+                    </button>
+                </div>
+
+                <!-- BITÁCORA DE EVENTOS (NUEVO) -->
+                <div class="glass-panel p-4">
+                    <div class="flex items-center justify-between mb-2">
+                        <h3 class="text-[10px] text-gray-400 uppercase font-bold flex items-center gap-2">
+                            <i class="fa-solid fa-list-ul"></i> Bitácora de Eventos
+                        </h3>
+                        <span class="text-[8px] text-gray-500">Últimos mensajes</span>
+                    </div>
+                    <div id="system-logs" class="logs-container h-24 overflow-y-auto bg-black/40 rounded-lg p-2 text-[10px] font-mono space-y-1 border border-white/5">
+                        <div class="text-gray-600 italic text-center pt-8">Esperando datos del ESP32...</div>
+                    </div>
+                </div>
+
+                <!-- PANEL DE SEGURIDAD Y WAKE LOCK -->
+                <div class="glass-panel p-4">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-[10px] text-gray-400 uppercase font-bold flex items-center gap-2">
+                            <i class="fa-solid fa-shield-halved"></i> Seguridad
+                        </h3>
+                    </div>
+                    
+                    <div class="flex bg-black/40 p-1 rounded-lg border border-white/5 mb-3">
+                        <button onclick="window.app.setMode('AUTO')" id="mode-auto" class="flex-1 py-2 text-[10px] font-bold rounded bg-gray-700 text-gray-300 transition-all">AUTO</button>
+                        <button onclick="window.app.setMode('FORZAR')" id="mode-force" class="flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all">MANUAL</button>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <!-- Toggle GPS -->
+                        <div class="flex items-center justify-between bg-black/20 p-2 rounded border border-white/5">
+                            <div class="flex items-center gap-2">
+                                <i class="fa-solid fa-satellite-dish text-gray-500 text-xs"></i>
+                                <span class="text-[9px] text-gray-300 font-medium">GPS</span>
+                            </div>
+                            <label class="relative inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="gps-toggle" class="sr-only peer" onchange="window.app.toggleGPS()">
+                                <div class="w-7 h-4 bg-gray-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-[var(--mitsu-red)]"></div>
+                            </label>
+                        </div>
+                        
+                        <!-- Toggle Wake Lock (Pantalla Encendida) -->
+                        <div class="flex items-center justify-between bg-black/20 p-2 rounded border border-white/5">
+                            <div class="flex items-center gap-2">
+                                <i class="fa-regular fa-sun text-yellow-500 text-xs"></i>
+                                <span class="text-[9px] text-gray-300 font-medium">Pantalla</span>
+                            </div>
+                            <button id="wakelock-btn" onclick="window.app.toggleWakeLock()" class="text-[9px] px-2 py-0.5 rounded bg-gray-700 text-gray-400">OFF</button>
+                        </div>
                     </div>
                 </div>
             </div>
-        </div>
-    </main>
 
-    <!-- FOOTER NAV -->
-    <nav class="fixed bottom-0 w-full glass-panel border-t border-gray-800 pb-safe z-40">
-        <div class="flex justify-around items-center h-16">
-            <button onclick="switchTab('dashboard')" class="nav-item active flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
-                <i class="fa-solid fa-gauge-high text-lg mb-0.5"></i>
-                <span class="text-[9px] font-bold tracking-wide">CONTROL</span>
-            </button>
-            <button onclick="switchTab('chart')" class="nav-item flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
-                <i class="fa-solid fa-chart-line text-lg mb-0.5"></i>
-                <span class="text-[9px] font-bold tracking-wide">HISTORIAL</span>
-            </button>
-            <button onclick="switchTab('map')" class="nav-item flex flex-col items-center gap-1 w-1/3 h-full justify-center text-gray-500 transition-all">
-                <i class="fa-solid fa-location-dot text-lg mb-0.5"></i>
-                <span class="text-[9px] font-bold tracking-wide">MAPA</span>
-            </button>
-        </div>
-    </nav>
+            <!-- VOLTAJE (CHART) -->
+            <div id="tab-chart" class="space-y-4 hidden tab-content h-full">
+                <div class="glass-panel p-3 h-[50vh]">
+                    <h3 class="text-[10px] text-gray-500 uppercase font-bold mb-4">Tendencia de Voltaje</h3>
+                    <div class="h-full pb-8">
+                        <canvas id="voltageChart"></canvas>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RUTAS (HISTORIAL FIREBASE) -->
+            <div id="tab-routes" class="space-y-4 hidden tab-content h-full">
+                <div class="glass-panel p-4 min-h-[60vh]">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-[10px] text-gray-500 uppercase font-bold">Historial (Máx 50)</h3>
+                        <div class="flex gap-2">
+                            <button onclick="window.app.requestEspHistory()" class="bg-blue-600 hover:bg-blue-500 text-white text-[9px] px-2 py-1 rounded flex items-center gap-1 border border-blue-400/30">
+                                <i class="fa-solid fa-download"></i> Sincronizar
+                            </button>
+                            <button id="btn-trash" onclick="window.app.clearHistory()" class="bg-red-900/50 hover:bg-red-700 text-red-200 text-[9px] px-2 py-1 rounded flex items-center gap-1 border border-red-500/30">
+                                <i class="fa-solid fa-trash"></i>
+                            </button>
+                             <button onclick="window.app.exportToExcel()" class="bg-green-700 hover:bg-green-600 text-white text-[9px] px-2 py-1 rounded flex items-center gap-1">
+                                <i class="fa-solid fa-file-excel"></i> Excel
+                            </button>
+                        </div>
+                    </div>
+                    <div id="routes-list" class="space-y-2">
+                        <div class="text-center py-10 text-gray-600 text-xs italic">Sincronizando con la nube...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- MAPA -->
+            <div id="tab-map" class="space-y-4 hidden tab-content h-full flex flex-col">
+                <div class="glass-panel flex-grow p-1 relative min-h-[60vh]">
+                    <div id="map"></div>
+                    <div class="absolute top-4 left-4 right-4 z-[999]">
+                        <div class="bg-black/80 backdrop-blur-md p-3 rounded-lg border border-gray-700 flex justify-between items-center">
+                            <div>
+                                <p class="text-[8px] text-gray-500 uppercase">Ubicación Actual</p>
+                                <p id="gps-coords-text" class="text-[10px] font-mono text-cyan-400 italic">No disponible</p>
+                            </div>
+                            <button onclick="window.app.centerMap()" class="bg-blue-600/20 text-blue-400 p-2 rounded"><i class="fa-solid fa-crosshairs"></i></button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+
+        <nav class="fixed bottom-0 w-full glass-panel border-t border-gray-800 pb-safe z-40">
+            <div class="flex justify-around items-center h-16">
+                <button onclick="window.app.switchTab('dashboard')" class="nav-item active flex flex-col items-center gap-1 w-1/4 h-full justify-center">
+                    <i class="fa-solid fa-gauge-high text-md"></i>
+                    <span class="text-[8px] font-bold">PANEL</span>
+                </button>
+                <button onclick="window.app.switchTab('chart')" class="nav-item flex flex-col items-center gap-1 w-1/4 h-full justify-center">
+                    <i class="fa-solid fa-chart-line text-md"></i>
+                    <span class="text-[8px] font-bold">ENERGÍA</span>
+                </button>
+                <button onclick="window.app.switchTab('routes')" class="nav-item flex flex-col items-center gap-1 w-1/4 h-full justify-center">
+                    <i class="fa-solid fa-route text-md"></i>
+                    <span class="text-[8px] font-bold">RUTAS</span>
+                </button>
+                <button onclick="window.app.switchTab('map')" class="nav-item flex flex-col items-center gap-1 w-1/4 h-full justify-center">
+                    <i class="fa-solid fa-location-dot text-md"></i>
+                    <span class="text-[8px] font-bold">MAPA</span>
+                </button>
+            </div>
+        </nav>
+    </div>
 
     <script>
+        window.app = {};
         const MQTT_BROKER = "wss://broker.hivemq.com:8884/mqtt";
         const TOPIC_SUB_DATA = "vehiculo/monitor/data";
         const TOPIC_PUB_CMD  = "vehiculo/monitor/control";
 
         let client = null, chartInstance = null, mapInstance = null, markerInstance = null;
+        let historyLayer = null; 
         let lastStates = { l: false, a: false, m: false, g: false };
+        let lastLat = 0, lastLon = 0;
+        let wakeLock = null;
 
-        document.addEventListener('DOMContentLoaded', () => { initChart(); initMap(); connectMQTT(); });
+        window.startAppLogic = function(uid) {
+            if(!chartInstance) initChart();
+            if(!mapInstance) initMap();
+            connectMQTT();
+        };
 
+        // --- GESTIÓN DE WAKE LOCK (Pantalla Encendida) ---
+        window.app.toggleWakeLock = async () => {
+            const btn = document.getElementById('wakelock-btn');
+            if ('wakeLock' in navigator) {
+                if (wakeLock === null) {
+                    try {
+                        wakeLock = await navigator.wakeLock.request('screen');
+                        btn.textContent = "ON";
+                        btn.className = "text-[9px] px-2 py-0.5 rounded bg-green-600 text-white font-bold shadow-[0_0_8px_rgba(0,255,0,0.4)]";
+                        // Reactivar si se pierde
+                        wakeLock.addEventListener('release', () => {
+                            wakeLock = null;
+                            btn.textContent = "OFF";
+                            btn.className = "text-[9px] px-2 py-0.5 rounded bg-gray-700 text-gray-400";
+                        });
+                    } catch (err) {
+                        console.error(`${err.name}, ${err.message}`);
+                        alert("Error al activar pantalla siempre encendida.");
+                    }
+                } else {
+                    wakeLock.release();
+                    wakeLock = null;
+                }
+            } else {
+                alert("Tu navegador no soporta mantener la pantalla encendida.");
+            }
+        };
+
+        // --- GESTIÓN DE LOGS ---
+        function addSystemLog(msg, type = 'info') {
+            const container = document.getElementById('system-logs');
+            if(container.innerText.includes("Esperando")) container.innerHTML = "";
+            
+            const time = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second: '2-digit'});
+            const colorClass = type === 'alert' ? 'text-red-400 font-bold' : (type === 'success' ? 'text-green-400' : 'text-gray-300');
+            
+            const div = document.createElement('div');
+            div.innerHTML = `<span class="text-gray-500">[${time}]</span> <span class="${colorClass}">${msg}</span>`;
+            
+            container.insertBefore(div, container.firstChild); // Agregar al principio
+        }
+
+        function triggerAlert(msg) {
+            const banner = document.getElementById('alert-banner');
+            const text = document.getElementById('alert-text');
+            text.textContent = msg || "ERROR DEL SISTEMA";
+            banner.classList.remove('hidden');
+            
+            addSystemLog(msg, 'alert');
+        }
+
+        function clearAlert() {
+            document.getElementById('alert-banner').classList.add('hidden');
+        }
+
+        // --- MQTT ---
         function connectMQTT() {
             updateConnStatus('connecting');
-            const clientId = "Mitsu_Web_" + Math.random().toString(16).substring(2, 8);
-            console.log(`Conectando a ${MQTT_BROKER}`);
-            client = mqtt.connect(MQTT_BROKER, { clientId: clientId, clean: true, keepalive: 60, reconnectPeriod: 5000 });
+            const clientId = "Mitsu_Client_" + Math.random().toString(16).substring(2, 8);
+            client = mqtt.connect(MQTT_BROKER, { clientId, clean: true });
             
             client.on('connect', () => { 
-                console.log("MQTT Conectado"); updateConnStatus('online'); 
+                updateConnStatus('online'); 
                 client.subscribe(TOPIC_SUB_DATA); 
+                addSystemLog("Conectado a MQTT", "success");
             });
-            client.on('message', (topic, message) => processMessage(message.toString()));
+            client.on('message', (t, m) => processMessage(m.toString()));
             client.on('offline', () => updateConnStatus('offline'));
-            client.on('error', (err) => console.error(err));
         }
 
-        function processMessage(rawPayload) {
+        function processMessage(payload) {
             try {
-                let cleanPayload = rawPayload.startsWith('{\\"') ? rawPayload.replace(/\\"/g, '"') : rawPayload;
-                const data = JSON.parse(cleanPayload);
-                console.log("RX:", data);
-                updateVoltageUI(parseFloat(data.v));
-                if (data.msg) document.getElementById('system-msg').innerText = data.msg;
-                document.getElementById('last-update').innerText = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
-                
-                if (data.st) {
-                    updateBtnState('btn-luces', data.st.l); updateBtnState('btn-acc', data.st.a); updateBtnState('btn-main', data.st.m);
-                    lastStates = { l: !!data.st.l, a: !!data.st.a, m: !!data.st.m, g: !!data.st.g };
-                    document.getElementById('gps-toggle').checked = lastStates.g;
+                let clean = payload.startsWith('{\\"') ? payload.replace(/\\"/g, '"') : payload;
+                const data = JSON.parse(clean);
+
+                // --- NUEVO: MANEJO DE HISTORIAL ---
+                if (data.type === "hist") {
+                    addSystemLog(`Rx Historial: ${data.t}`, "info");
+                    
+                    if (data.gps && data.gps !== 'null') {
+                        const [lat, lon] = data.gps.split(',').map(parseFloat);
+                        if (!isNaN(lat) && !isNaN(lon)) {
+                            // Guardamos usando la hora del ESP32 (data.t) y el estado del motor (data.eng)
+                            window.savePosition(lat, lon, data.t, data.eng);
+                        }
+                    }
+                    return; // Terminamos aquí, no actualizamos UI en vivo con datos viejos
                 }
-                setModeUI(data.msg && data.msg.includes("MANUAL") ? 'FORZAR' : 'AUTO');
-                updateGpsInfo(lastStates.g, data.gps);
-            } catch (e) { console.error("Error parseando JSON", e); }
+                
+                // --- DATOS EN VIVO (type="live" o sin type) ---
+                if(data.v !== undefined) {
+                    const v = parseFloat(data.v);
+                    document.getElementById('volt-val').innerText = v.toFixed(2);
+                    updateChart(v);
+                    const bar = document.getElementById('volt-bar');
+                    bar.style.width = Math.max(0, Math.min(100, (v - 11.0) * 28)) + "%";
+                }
+
+                if (data.st) {
+                    updateBtnState('btn-luces', data.st.l); 
+                    updateBtnState('btn-acc', data.st.a); 
+                    updateBtnState('btn-main', data.st.m);
+                    lastStates = { l: !!data.st.l, a: !!data.st.a, m: !!data.st.m, g: !!data.st.g };
+                    const gpsToggle = document.getElementById('gps-toggle');
+                    if(gpsToggle) gpsToggle.checked = lastStates.g;
+                }
+                
+                if(data.msg) {
+                    if(data.msg.toLowerCase().includes("corte") || data.msg.toLowerCase().includes("baja")) {
+                        triggerAlert(data.msg);
+                    } else {
+                        // Solo loguear si es nuevo para no saturar
+                        // addSystemLog(data.msg); 
+                    }
+                    
+                    if(data.msg.includes("MANUAL")) window.app.setModeUI('FORZAR');
+                    if(data.msg.includes("AUTO")) window.app.setModeUI('AUTO');
+                }
+
+                if(data.v > 12.0) clearAlert();
+
+                if (data.gps && data.gps !== 'null') {
+                    const [lat, lon] = data.gps.split(',').map(parseFloat);
+                    if (!isNaN(lat) && !isNaN(lon)) {
+                        updateMap(lat, lon);
+                        if (Math.abs(lastLat - lat) > 0.0001 || Math.abs(lastLon - lon) > 0.0001) {
+                            // --- FIX INDETERMINADO: Pasamos el estado del motor también ---
+                            const isEngineOn = (data.v > 13.0);
+                            window.savePosition(lat, lon, null, isEngineOn);
+                            
+                            lastLat = lat; lastLon = lon;
+                        }
+                    }
+                }
+            } catch (e) { console.error("Error RX:", e); }
         }
 
-        function updateGpsInfo(isOn, gpsString) {
-            const txt = document.getElementById('gps-coords-text');
-            if (!isOn) { txt.innerText = "Módulo GPS Apagado"; txt.className = "text-xs font-mono text-gray-500"; }
-            else if (!gpsString || gpsString === 'null') { txt.innerText = "Buscando satélites..."; txt.className = "text-xs font-mono text-yellow-500 animate-pulse"; }
-            else { updateMap(gpsString); }
-        }
-
-        function updateVoltageUI(volts) {
-            document.getElementById('volt-val').innerText = volts.toFixed(2);
-            updateChart(volts);
-            const bar = document.getElementById('volt-bar');
-            let pct = Math.max(0, Math.min(100, (volts - 11.0) * (100 / 3.5)));
-            bar.style.width = `${pct}%`;
-            bar.className = `h-full transition-all duration-500 shadow-[0_0_15px_${volts < 11.8 ? 'red' : (volts < 12.5 ? 'orange' : 'lime')}] ${volts < 11.8 ? 'bg-red-600' : (volts < 12.5 ? 'bg-yellow-500' : 'bg-green-500')}`;
+        function updateBtnState(id, active) { 
+            const el = document.getElementById(id); if(!el) return;
+            active ? el.classList.replace('inactive', 'active') : el.classList.replace('active', 'inactive');
         }
 
         function updateConnStatus(s) {
             const dot = document.getElementById('conn-dot'), txt = document.getElementById('conn-text');
-            if(s === 'online') { dot.className="w-2 h-2 rounded-full bg-green-500 shadow-[0_0_8px_#22c55e]"; txt.innerText="ONLINE"; txt.className="text-[10px] font-bold text-green-400"; }
-            else if(s === 'connecting') { dot.className="w-2 h-2 rounded-full bg-yellow-500 animate-pulse"; txt.innerText="CONECTANDO"; txt.className="text-[10px] font-bold text-yellow-400"; }
-            else { dot.className="w-2 h-2 rounded-full bg-red-600"; txt.innerText="OFFLINE"; txt.className="text-[10px] font-bold text-gray-400"; }
+            if(s === 'online') { dot.className="w-1.5 h-1.5 rounded-full bg-green-500 shadow-[0_0_5px_green]"; txt.innerText="ONLINE"; }
+            else if(s === 'connecting') { dot.className="w-1.5 h-1.5 rounded-full bg-yellow-500 animate-pulse"; txt.innerText="CONECTANDO"; }
+            else { dot.className="w-1.5 h-1.5 rounded-full bg-red-600"; txt.innerText="OFFLINE"; }
         }
 
-        function updateBtnState(id, active) { 
-            const btn = document.getElementById(id); 
-            if(active) { btn.classList.remove('inactive'); btn.classList.add('active'); } 
-            else { btn.classList.remove('active'); btn.classList.add('inactive'); } 
+        window.app.switchTab = function(t) {
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
+            document.getElementById(`tab-${t}`).classList.remove('hidden');
+            document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+            document.querySelector(`button[onclick="window.app.switchTab('${t}')"]`).classList.add('active');
+            
+            if(t === 'map' && mapInstance) setTimeout(() => mapInstance.invalidateSize(), 200);
         }
-        function setModeUI(m) { 
+
+        window.app.toggleRelay = (t) => {
+            let s = t==='LUCES' ? lastStates.l : (t==='ACC' ? lastStates.a : lastStates.m);
+            if(client && client.connected) client.publish(TOPIC_PUB_CMD, t + (s?"_OFF":"_ON"));
+        }
+        
+        window.app.sendCommand = function(cmd) { 
+            if(client && client.connected) client.publish(TOPIC_PUB_CMD, cmd); 
+            else alert("Sin conexión MQTT"); 
+        }
+
+        window.app.requestEspHistory = function() {
+            if(confirm("¿Pedir historial de rutas almacenado en el vehículo?")) {
+                window.app.sendCommand("GET_HISTORY");
+                addSystemLog("Solicitud de historial enviada...", "info");
+            }
+        };
+
+        window.app.toggleGPS = function() { window.app.sendCommand(document.getElementById('gps-toggle').checked ? "STATUS_GPS_ON" : "STATUS_GPS_OFF"); }
+        window.app.setMode = function(m) { if(m==='AUTO') window.app.sendCommand("MODO_AUTO"); else if(confirm("¿Forzar manual?")) window.app.sendCommand("FORZAR_ON"); }
+
+        window.app.setModeUI = function(m) { 
             document.getElementById('mode-auto').className = m === 'AUTO' ? "flex-1 py-2 text-[10px] font-bold rounded bg-green-700 text-white shadow-lg transition-all" : "flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all";
             document.getElementById('mode-force').className = m === 'FORZAR' ? "flex-1 py-2 text-[10px] font-bold rounded bg-red-600 text-white shadow-lg transition-all" : "flex-1 py-2 text-[10px] font-bold rounded text-gray-500 hover:text-white transition-all";
         }
-        function switchTab(t) { 
-            document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden')); 
-            document.getElementById(`tab-${t}`).classList.remove('hidden'); 
-            document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
-            document.querySelector(`button[onclick="switchTab('${t}')"]`).classList.add('active');
-            if(t === 'map' && mapInstance) setTimeout(() => mapInstance.invalidateSize(), 200);
-        }
-        function sendCommand(cmd) { if(client && client.connected) client.publish(TOPIC_PUB_CMD, cmd); else alert("Sin conexión"); }
-        function toggleRelay(t) { let c = false; if(t==='LUCES')c=lastStates.l; if(t==='ACC')c=lastStates.a; if(t==='MAIN')c=lastStates.m; sendCommand(t + (c?"_OFF":"_ON")); }
-        function toggleGPS() { sendCommand(document.getElementById('gps-toggle').checked ? "STATUS_GPS_ON" : "STATUS_GPS_OFF"); }
-        function setMode(m) { if(m==='AUTO') sendCommand("MODO_AUTO"); else if(confirm("¿Forzar manual?")) sendCommand("FORZAR_ON"); }
-        
+
+        window.app.centerMap = () => { if(markerInstance) mapInstance.setView(markerInstance.getLatLng(), 17); }
+
         function initChart() {
             const ctx = document.getElementById('voltageChart').getContext('2d');
-            const gradient = ctx.createLinearGradient(0, 0, 0, 300);
-            gradient.addColorStop(0, 'rgba(230, 0, 18, 0.4)');
-            gradient.addColorStop(1, 'rgba(230, 0, 18, 0.0)');
-
             chartInstance = new Chart(ctx, {
                 type: 'line',
-                data: {
-                    labels: [],
-                    datasets: [{
-                        label: 'V',
-                        data: [],
-                        borderColor: '#E60012',
-                        backgroundColor: gradient,
-                        borderWidth: 2,
-                        pointRadius: 0,
-                        pointHoverRadius: 4,
-                        fill: true,
-                        tension: 0.4
-                    }]
-                },
-                options: {
-                    responsive: true,
-                    maintainAspectRatio: false,
-                    plugins: { legend: { display: false } },
-                    scales: {
-                        x: { 
-                            display: true, // AHORA SE MUESTRA EL EJE X
-                            grid: { display: false },
-                            ticks: { 
-                                color: '#666', 
-                                font: { size: 9 },
-                                maxTicksLimit: 6,
-                                maxRotation: 0 
-                            }
-                        },
-                        y: { 
-                            min: 10, max: 15, 
-                            grid: { color: '#333', drawBorder: false },
-                            ticks: { color: '#666', font: { size: 10 } } 
-                        }
-                    },
-                    animation: false
-                }
+                data: { labels: [], datasets: [{ label: 'V', data: [], borderColor: '#E60012', borderWidth: 2, pointRadius: 0, tension: 0.4 }] },
+                options: { responsive: true, maintainAspectRatio: false, scales: { x: { display: true, ticks: { color: '#666', font: {size: 8} } }, y: { min: 10, max: 15 } }, plugins: { legend: { display: false } }, animation: false }
             });
         }
 
-        function updateChart(v) { 
-            const now = new Date();
-            // Formato de hora corto para la gráfica
-            const timeStr = now.getHours() + ':' + now.getMinutes().toString().padStart(2, '0') + ':' + now.getSeconds().toString().padStart(2, '0');
-            
-            if(chartInstance.data.labels.length > 50) { 
-                chartInstance.data.labels.shift(); 
-                chartInstance.data.datasets[0].data.shift(); 
-            }
-            chartInstance.data.labels.push(timeStr); 
-            chartInstance.data.datasets[0].data.push(v); 
-            chartInstance.update(); 
+        function updateChart(v) {
+            const now = new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit', second:'2-digit'});
+            if(chartInstance.data.labels.length > 30) { chartInstance.data.labels.shift(); chartInstance.data.datasets[0].data.shift(); }
+            chartInstance.data.labels.push(now); chartInstance.data.datasets[0].data.push(v);
+            chartInstance.update();
         }
 
-        function initMap() { mapInstance = L.map('map', {zoomControl: false}).setView([-16.5, -68.15], 12); L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {attribution: '', maxZoom: 19}).addTo(mapInstance); }
-        function updateMap(gps) {
-            if(!gps || gps==='null' || gps.length<5) return;
-            const [lat, lon] = gps.split(',').map(parseFloat);
-            if(!isNaN(lat) && !isNaN(lon)) {
-                document.getElementById('gps-coords-text').innerText = `${lat.toFixed(5)}, ${lon.toFixed(5)}`; document.getElementById('gps-coords-text').className = "text-xs font-mono text-cyan-400";
-                const pos = [lat, lon];
-                if(!markerInstance) { 
-                    markerInstance = L.marker(pos, {icon: L.divIcon({className: 'c-icon', html: "<div style='background-color:#E60012;width:12px;height:12px;border-radius:50%;border:2px solid white;box-shadow:0 0 10px red;'></div>", iconSize: [12,12], iconAnchor: [6,6]})}).addTo(mapInstance); 
-                    mapInstance.setView(pos, 15); 
-                } else markerInstance.setLatLng(pos);
-            }
+        function initMap() { 
+            mapInstance = L.map('map', {zoomControl: false}).setView([-16.5, -68.15], 12); 
+            L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(mapInstance); 
+            
+            // --- NUEVO: Capa de Grupo para historial permanente ---
+            historyLayer = L.layerGroup().addTo(mapInstance);
         }
-        function centerMap() { if(markerInstance) mapInstance.setView(markerInstance.getLatLng(), 16); }
+
+        function updateMap(lat, lon) {
+            const pos = [lat, lon];
+            document.getElementById('gps-coords-text').innerText = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
+            if(!markerInstance) {
+                markerInstance = L.marker(pos, {icon: L.divIcon({className: 'c', html: '<div style="background:#E60012;width:12px;height:12px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 10px red"></div>'})}).addTo(mapInstance);
+                mapInstance.setView(pos, 15);
+            } else markerInstance.setLatLng(pos);
+        }
+
+        window.app.showHistoryOnMap = (lat, lon) => {
+            window.app.switchTab('map');
+            mapInstance.setView([lat, lon], 18);
+            // Ya no creamos un marcador individual ni borramos la capa
+            // Simplemente centramos el mapa donde está el punto en el historial completo
+        };
+        
+        // --- NUEVO: Función para dibujar todos los puntos ---
+        window.renderMapPoints = () => {
+            if(!mapInstance || !historyLayer) return;
+            historyLayer.clearLayers();
+
+            // Dibujar línea de ruta (opcional pero recomendada para ver trayectoria)
+            const latlngs = window.cachedRoutes.map(r => [r.lat, r.lon]);
+            if(latlngs.length > 0) {
+                L.polyline(latlngs, {color: 'rgba(0, 255, 255, 0.5)', weight: 2, dashArray: '5, 5'}).addTo(historyLayer);
+            }
+
+            window.cachedRoutes.forEach(r => {
+                // Determinar color según estado del motor (si existe en el string)
+                const color = r.dateStr.includes("Motor ON") ? '#00ff00' : (r.dateStr.includes("Motor OFF") ? '#ff0000' : '#00ffff');
+                
+                const marker = L.circleMarker([r.lat, r.lon], {
+                    radius: 3, // REDUCIDO A 3 para que sean puntitos pequeños
+                    fillColor: color,
+                    color: '#fff',
+                    weight: 1,
+                    opacity: 1,
+                    fillOpacity: 0.8
+                });
+
+                // Popup estilizado
+                marker.bindPopup(`
+                    <div class="text-center">
+                        <p class="font-bold text-[10px] text-gray-800">${r.dateStr}</p>
+                        <p class="text-[8px] font-mono text-gray-600">${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}</p>
+                    </div>
+                `);
+                
+                marker.addTo(historyLayer);
+            });
+        };
+        
+        window.app.exportToExcel = () => {
+            if(!window.cachedRoutes || window.cachedRoutes.length === 0) {
+                alert("No hay datos para exportar.");
+                return;
+            }
+            let csvContent = "data:text/csv;charset=utf-8,";
+            csvContent += "Fecha,Hora,Latitud,Longitud\n"; 
+            window.cachedRoutes.forEach(r => {
+                const dateObj = new Date(r.timestamp);
+                const date = dateObj.toLocaleDateString();
+                const time = dateObj.toLocaleTimeString();
+                csvContent += `${date},${time},${r.lat},${r.lon}\n`;
+            });
+            const encodedUri = encodeURI(csvContent);
+            const link = document.createElement("a");
+            link.setAttribute("href", encodedUri);
+            link.setAttribute("download", "historial_rutas_mitsubishi.csv");
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+
+        window.renderRoutes = (routes) => {
+            const list = document.getElementById('routes-list');
+            if(routes.length === 0) {
+                list.innerHTML = '<div class="text-center py-10 text-gray-600 text-xs italic">No hay rutas registradas aún.</div>';
+                return;
+            }
+            list.innerHTML = routes.map(r => `
+                <div onclick="window.app.showHistoryOnMap(${r.lat}, ${r.lon})" class="route-card p-3 rounded-lg flex justify-between items-center cursor-pointer">
+                    <div class="flex items-center gap-3">
+                        <div class="bg-red-600/20 text-red-500 p-2 rounded-full"><i class="fa-solid fa-location-dot text-xs"></i></div>
+                        <div>
+                            <p class="text-[10px] font-bold text-white">${r.dateStr}</p>
+                            <p class="text-[8px] text-gray-500 font-mono">${r.lat.toFixed(4)}, ${r.lon.toFixed(4)}</p>
+                        </div>
+                    </div>
+                    <i class="fa-solid fa-chevron-right text-[10px] text-gray-700"></i>
+                </div>
+            `).join('');
+        };
     </script>
 </body>
 </html>
