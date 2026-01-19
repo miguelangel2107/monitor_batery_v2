@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Mitsubishi - Gestión Energética y Rutas</title>
+    <title>Mitsubishi - Monitor Batería</title>
     
     <!-- Librerías Externas -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -12,174 +12,6 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-
-    <!-- Firebase SDKs -->
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, addDoc, onSnapshot, query, doc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
-
-        const firebaseConfig = {
-            apiKey: "AIzaSyDvyQs8bQi8lEuMZGDo22iQNifpneEVYxA",
-            authDomain: "mitsu-monitor.firebaseapp.com",
-            projectId: "mitsu-monitor",
-            storageBucket: "mitsu-monitor.firebasestorage.app",
-            messagingSenderId: "831221626928",
-            appId: "1:831221626928:web:4449c38895e1bcbde055f5",
-            measurementId: "G-1Q45M2SJMH"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const auth = getAuth(app);
-        const db = getFirestore(app);
-        const appId = "mitsu-monitor"; 
-
-        window.firebaseDB = db;
-        window.appId = appId;
-        window.cachedRoutes = []; 
-
-        const loginScreen = document.getElementById('login-screen');
-        const appContent = document.getElementById('app-content');
-        const emailInput = document.getElementById('email');
-        const passwordInput = document.getElementById('password');
-        const loginBtn = document.getElementById('login-btn');
-        const logoutBtn = document.getElementById('logout-btn');
-        const errorMsg = document.getElementById('login-error');
-
-        if(loginBtn) {
-            loginBtn.addEventListener('click', async () => {
-                const email = emailInput.value;
-                const password = passwordInput.value;
-                errorMsg.classList.add('hidden');
-                loginBtn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> AUTENTICANDO...';
-
-                try {
-                    await signInWithEmailAndPassword(auth, email, password);
-                } catch (error) {
-                    console.error("Auth Error:", error);
-                    errorMsg.textContent = "Error: Verifica tu email/contraseña o la conexión.";
-                    errorMsg.classList.remove('hidden');
-                    loginBtn.innerHTML = 'INICIAR SESIÓN';
-                }
-            });
-        }
-
-        if(logoutBtn) {
-            logoutBtn.addEventListener('click', () => {
-                signOut(auth).then(() => location.reload());
-            });
-        }
-
-        onAuthStateChanged(auth, (user) => {
-            if (user) {
-                loginScreen.style.opacity = '0';
-                setTimeout(() => {
-                    loginScreen.classList.add('hidden');
-                    appContent.classList.remove('hidden');
-                    setTimeout(() => {
-                        appContent.style.opacity = '1';
-                        window.startAppLogic(user.uid); 
-                        initRouteHistory(user.uid);
-                    }, 100);
-                }, 500);
-            } else {
-                appContent.classList.add('hidden');
-                loginScreen.classList.remove('hidden');
-                setTimeout(() => loginScreen.style.opacity = '1', 10);
-            }
-        });
-
-        // Historial de Rutas - Listener de Firestore
-        function initRouteHistory(userId) {
-            const list = document.getElementById('routes-list');
-            const timeoutId = setTimeout(() => {
-                if(list.innerHTML.includes("Sincronizando")) {
-                    list.innerHTML = '<div class="text-center py-10 text-red-400 text-xs italic">No se pudo conectar o la lista está vacía.<br>Verifica que creaste la base de datos en la consola.</div>';
-                }
-            }, 8000);
-
-            try {
-                const routesRef = collection(db, 'artifacts', appId, 'users', userId, 'routes');
-                
-                onSnapshot(routesRef, (snapshot) => {
-                    clearTimeout(timeoutId); 
-                    const routes = [];
-                    snapshot.forEach(doc => routes.push({ id: doc.id, ...doc.data() }));
-                    
-                    window.cachedRoutes = routes.sort((a, b) => b.timestamp - a.timestamp);
-                    window.renderRoutes(window.cachedRoutes);
-                    
-                    // Actualizar puntos en el mapa automáticamente
-                    window.renderMapPoints();
-                    
-                }, (error) => {
-                    console.error("Firestore Error:", error);
-                    list.innerHTML = `<div class="text-center py-10 text-red-500 text-xs">Error de Permisos: ${error.code}</div>`;
-                });
-            } catch (e) {
-                console.error("Error inicializando rutas:", e);
-            }
-        }
-
-        // Función global para guardar coordenada (Permite timestamp personalizado para historiales)
-        window.savePosition = async (lat, lon, customTimeStr = null, engineStatus = null) => {
-            const user = auth.currentUser;
-            if (!user) return;
-
-            try {
-                const routesRef = collection(db, 'artifacts', appId, 'users', user.uid, 'routes');
-                
-                const now = Date.now();
-                const dateStr = customTimeStr ? customTimeStr : new Date().toLocaleString();
-                
-                // Si es historial importado, mostramos el estado del motor
-                const extraInfo = engineStatus !== null ? (engineStatus ? " (Motor ON)" : " (Motor OFF)") : "";
-
-                await addDoc(routesRef, {
-                    lat: lat,
-                    lon: lon,
-                    timestamp: now, // Usamos Date.now para ordenamiento interno
-                    dateStr: dateStr + extraInfo
-                });
-
-                if (window.cachedRoutes && window.cachedRoutes.length >= 50) {
-                    const itemsToDelete = window.cachedRoutes.slice(49);
-                    itemsToDelete.forEach(async (item) => {
-                        if(item.id) {
-                            await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'routes', item.id));
-                        }
-                    });
-                }
-
-            } catch (e) {
-                console.error("Error al guardar/limpiar ruta:", e);
-            }
-        };
-
-        window.app.clearHistory = async () => {
-            const user = auth.currentUser;
-            if (!user || !window.cachedRoutes.length) return;
-            
-            if(!confirm("¿Estás seguro de borrar todo el historial de rutas?")) return;
-
-            const btn = document.getElementById('btn-trash');
-            const originalHtml = btn.innerHTML;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
-
-            try {
-                const promises = window.cachedRoutes.map(item => 
-                    deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'routes', item.id))
-                );
-                await Promise.all(promises);
-                alert("Historial borrado correctamente.");
-            } catch (e) {
-                console.error("Error borrando historial:", e);
-                alert("Hubo un error al borrar.");
-            } finally {
-                btn.innerHTML = originalHtml;
-            }
-        };
-    </script>
 
     <style>
         :root {
@@ -194,6 +26,8 @@
             font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             overflow: hidden;
             -webkit-tap-highlight-color: transparent;
+            /* Fondo sutil */
+            background-image: radial-gradient(circle at top right, #1a0000 0%, #121212 40%);
         }
 
         .glass-panel {
@@ -203,18 +37,6 @@
             border: 1px solid rgba(255, 255, 255, 0.08);
             border-radius: 16px;
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
-        }
-
-        .auth-input {
-            background: rgba(0,0,0,0.5);
-            border: 1px solid #333;
-            color: white;
-            transition: all 0.3s ease;
-        }
-        .auth-input:focus {
-            border-color: var(--mitsu-red);
-            box-shadow: 0 0 10px rgba(230, 0, 18, 0.2);
-            outline: none;
         }
 
         .control-btn {
@@ -251,7 +73,7 @@
 
         .nav-item.active { color: var(--mitsu-red); border-top: 2px solid var(--mitsu-red); background: linear-gradient(to bottom, rgba(230,0,18,0.05), transparent); }
         #map { height: 100%; width: 100%; border-radius: 12px; z-index: 1; }
-        #login-screen, #app-content { transition: opacity 0.5s ease-in-out; }
+        #app-content { transition: opacity 0.5s ease-in-out; }
         
         .route-card {
             background: rgba(255,255,255,0.03);
@@ -260,37 +82,17 @@
         }
         .route-card:active { background: rgba(230,0,18,0.1); border-color: var(--mitsu-red); }
 
-        /* Estilo Scrollbar logs */
         .logs-container::-webkit-scrollbar { width: 4px; }
         .logs-container::-webkit-scrollbar-thumb { background: #444; border-radius: 2px; }
         .logs-container::-webkit-scrollbar-track { background: transparent; }
         
-        /* Estilo Popup Leaflet */
         .leaflet-popup-content-wrapper { background: rgba(20,20,20,0.95); backdrop-filter: blur(4px); border-radius: 8px; border: 1px solid #444; }
         .leaflet-popup-tip { background: rgba(20,20,20,0.95); }
     </style>
 </head>
 <body class="h-screen w-screen relative">
 
-    <!-- LOGIN -->
-    <div id="login-screen" class="absolute inset-0 z-50 flex flex-col items-center justify-center p-6 bg-gradient-to-br from-black via-[#1a0000] to-black">
-        <div class="glass-panel p-8 w-full max-w-md flex flex-col gap-6 relative overflow-hidden">
-            <div class="absolute top-0 left-0 w-full h-1 bg-[var(--mitsu-red)]"></div>
-            <div class="text-center">
-                <img src="https://upload.wikimedia.org/wikipedia/commons/5/5a/Mitsubishi_logo.svg" class="w-16 h-16 mx-auto mb-4 drop-shadow-[0_0_15px_rgba(230,0,18,0.4)]">
-                <h1 class="text-2xl font-black tracking-widest text-white uppercase">Mitsubishi</h1>
-                <p class="text-[10px] text-[var(--mitsu-red)] font-bold tracking-[0.3em] uppercase">Gestión Energética Segura</p>
-            </div>
-            <div class="space-y-4">
-                <input type="email" id="email" placeholder="Email Autorizado" class="auth-input w-full p-3 rounded-lg text-sm">
-                <input type="password" id="password" placeholder="Contraseña" class="auth-input w-full p-3 rounded-lg text-sm">
-            </div>
-            <div id="login-error" class="hidden text-red-500 text-xs text-center font-bold bg-red-500/10 p-2 rounded"></div>
-            <button id="login-btn" class="w-full bg-[var(--mitsu-red)] text-white font-bold py-3 rounded-lg text-sm tracking-widest uppercase active:scale-95 transition-all">Iniciar Sesión</button>
-        </div>
-    </div>
-
-    <!-- APP -->
+    <!-- APP (Ahora visible por defecto, aunque con opacidad controlada por JS) -->
     <div id="app-content" class="hidden opacity-0 h-full flex flex-col justify-between select-none">
         
         <header class="flex justify-between items-center p-4 pt-6 glass-panel mx-2 mt-2 sticky top-2 z-40">
@@ -306,7 +108,6 @@
                     <span id="conn-dot" class="w-1.5 h-1.5 rounded-full bg-red-600"></span>
                     <span id="conn-text" class="text-[8px] font-bold text-gray-400">OFFLINE</span>
                 </div>
-                <button id="logout-btn" class="text-[8px] text-red-500 font-bold underline">SALIR</button>
             </div>
         </header>
 
@@ -351,7 +152,7 @@
                     </button>
                 </div>
 
-                <!-- BITÁCORA DE EVENTOS (NUEVO) -->
+                <!-- BITÁCORA DE EVENTOS -->
                 <div class="glass-panel p-4">
                     <div class="flex items-center justify-between mb-2">
                         <h3 class="text-[10px] text-gray-400 uppercase font-bold flex items-center gap-2">
@@ -412,11 +213,11 @@
                 </div>
             </div>
 
-            <!-- RUTAS (HISTORIAL FIREBASE) -->
+            <!-- RUTAS (HISTORIAL LOCAL) -->
             <div id="tab-routes" class="space-y-4 hidden tab-content h-full">
                 <div class="glass-panel p-4 min-h-[60vh]">
                     <div class="flex justify-between items-center mb-4">
-                        <h3 class="text-[10px] text-gray-500 uppercase font-bold">Historial (Máx 50)</h3>
+                        <h3 class="text-[10px] text-gray-500 uppercase font-bold">Historial (Sesión Actual)</h3>
                         <div class="flex gap-2">
                             <button onclick="window.app.requestEspHistory()" class="bg-blue-600 hover:bg-blue-500 text-white text-[9px] px-2 py-1 rounded flex items-center gap-1 border border-blue-400/30">
                                 <i class="fa-solid fa-download"></i> Sincronizar
@@ -430,7 +231,7 @@
                         </div>
                     </div>
                     <div id="routes-list" class="space-y-2">
-                        <div class="text-center py-10 text-gray-600 text-xs italic">Sincronizando con la nube...</div>
+                        <div class="text-center py-10 text-gray-600 text-xs italic">No hay rutas registradas en esta sesión.</div>
                     </div>
                 </div>
             </div>
@@ -485,11 +286,66 @@
         let lastStates = { l: false, a: false, m: false, g: false };
         let lastLat = 0, lastLon = 0;
         let wakeLock = null;
+        
+        // Inicialización de historial en memoria (sin BD)
+        window.cachedRoutes = [];
 
-        window.startAppLogic = function(uid) {
+        // Inicializar App inmediatamente al cargar el DOM
+        document.addEventListener('DOMContentLoaded', () => {
+            const appContent = document.getElementById('app-content');
+            appContent.classList.remove('hidden');
+            setTimeout(() => {
+                appContent.style.opacity = '1';
+                window.startAppLogic(); 
+            }, 100);
+        });
+
+        window.startAppLogic = function() {
             if(!chartInstance) initChart();
             if(!mapInstance) initMap();
             connectMQTT();
+        };
+
+        // --- GESTIÓN DE HISTORIAL LOCAL (EN MEMORIA) ---
+        // Función global para guardar coordenada
+        window.savePosition = async (lat, lon, customTimeStr = null, engineStatus = null) => {
+            try {
+                const now = Date.now();
+                const dateStr = customTimeStr ? customTimeStr : new Date().toLocaleString();
+                const extraInfo = engineStatus !== null ? (engineStatus ? " (Motor ON)" : " (Motor OFF)") : "";
+
+                const newRoute = {
+                    lat: lat,
+                    lon: lon,
+                    timestamp: now,
+                    dateStr: dateStr + extraInfo
+                };
+
+                // Guardar en array local (al principio)
+                window.cachedRoutes.unshift(newRoute);
+
+                // Limpieza automática (mantener solo 50)
+                if (window.cachedRoutes.length > 50) {
+                    window.cachedRoutes = window.cachedRoutes.slice(0, 50);
+                }
+
+                // Renderizar
+                window.renderRoutes(window.cachedRoutes);
+                window.renderMapPoints();
+
+            } catch (e) {
+                console.error("Error al guardar ruta local:", e);
+            }
+        };
+
+        window.app.clearHistory = async () => {
+            if (!window.cachedRoutes.length) return;
+            
+            if(!confirm("¿Borrar el historial de esta sesión?")) return;
+
+            window.cachedRoutes = [];
+            window.renderRoutes(window.cachedRoutes);
+            if(historyLayer) historyLayer.clearLayers();
         };
 
         // --- GESTIÓN DE WAKE LOCK (Pantalla Encendida) ---
@@ -567,58 +423,61 @@
                 let clean = payload.startsWith('{\\"') ? payload.replace(/\\"/g, '"') : payload;
                 const data = JSON.parse(clean);
 
-                // --- NUEVO: MANEJO DE HISTORIAL ---
-                if (data.type === "hist") {
+                // --- HISTORIAL (k=1) ---
+                if (data.k === 1) {
                     addSystemLog(`Rx Historial: ${data.t}`, "info");
                     
-                    if (data.gps && data.gps !== 'null') {
-                        const [lat, lon] = data.gps.split(',').map(parseFloat);
+                    if (data.g && data.g !== 'null') {
+                        const [lat, lon] = data.g.split(',').map(parseFloat);
                         if (!isNaN(lat) && !isNaN(lon)) {
-                            // Guardamos usando la hora del ESP32 (data.t) y el estado del motor (data.eng)
-                            window.savePosition(lat, lon, data.t, data.eng);
+                            // data.e = 1 (engine on)
+                            window.savePosition(lat, lon, data.t, data.e === 1);
                         }
                     }
-                    return; // Terminamos aquí, no actualizamos UI en vivo con datos viejos
+                    return; 
                 }
                 
-                // --- DATOS EN VIVO (type="live" o sin type) ---
+                // --- DATOS EN VIVO (k=0) ---
                 if(data.v !== undefined) {
                     const v = parseFloat(data.v);
                     document.getElementById('volt-val').innerText = v.toFixed(2);
                     updateChart(v);
                     const bar = document.getElementById('volt-bar');
                     bar.style.width = Math.max(0, Math.min(100, (v - 11.0) * 28)) + "%";
+
+                    // ALERTA LOCAL (ya no viene en el JSON)
+                    if (v < 11.0) {
+                        triggerAlert("ALERTA: VOLTAJE CRÍTICO");
+                    } else if (v > 12.0) {
+                        clearAlert();
+                    }
                 }
 
-                if (data.st) {
-                    updateBtnState('btn-luces', data.st.l); 
-                    updateBtnState('btn-acc', data.st.a); 
-                    updateBtnState('btn-main', data.st.m);
-                    lastStates = { l: !!data.st.l, a: !!data.st.a, m: !!data.st.m, g: !!data.st.g };
+                // Bitmask de Estados (s)
+                if (data.s !== undefined) {
+                    const s = parseInt(data.s);
+                    // Bit 0: Luces, Bit 1: ACC, Bit 2: Main, Bit 3: GPS
+                    const l = (s & 1) > 0;
+                    const a = (s & 2) > 0;
+                    const m = (s & 4) > 0;
+                    const g = (s & 8) > 0;
+
+                    updateBtnState('btn-luces', l); 
+                    updateBtnState('btn-acc', a); 
+                    updateBtnState('btn-main', m);
+                    
+                    lastStates = { l: l, a: a, m: m, g: g };
+                    
                     const gpsToggle = document.getElementById('gps-toggle');
                     if(gpsToggle) gpsToggle.checked = lastStates.g;
                 }
                 
-                if(data.msg) {
-                    if(data.msg.toLowerCase().includes("corte") || data.msg.toLowerCase().includes("baja")) {
-                        triggerAlert(data.msg);
-                    } else {
-                        // Solo loguear si es nuevo para no saturar
-                        // addSystemLog(data.msg); 
-                    }
-                    
-                    if(data.msg.includes("MANUAL")) window.app.setModeUI('FORZAR');
-                    if(data.msg.includes("AUTO")) window.app.setModeUI('AUTO');
-                }
-
-                if(data.v > 12.0) clearAlert();
-
-                if (data.gps && data.gps !== 'null') {
-                    const [lat, lon] = data.gps.split(',').map(parseFloat);
+                // Coordenadas en vivo (g)
+                if (data.g && data.g !== 'null') {
+                    const [lat, lon] = data.g.split(',').map(parseFloat);
                     if (!isNaN(lat) && !isNaN(lon)) {
                         updateMap(lat, lon);
                         if (Math.abs(lastLat - lat) > 0.0001 || Math.abs(lastLon - lon) > 0.0001) {
-                            // --- FIX INDETERMINADO: Pasamos el estado del motor también ---
                             const isEngineOn = (data.v > 13.0);
                             window.savePosition(lat, lon, null, isEngineOn);
                             
@@ -696,8 +555,6 @@
         function initMap() { 
             mapInstance = L.map('map', {zoomControl: false}).setView([-16.5, -68.15], 12); 
             L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(mapInstance); 
-            
-            // --- NUEVO: Capa de Grupo para historial permanente ---
             historyLayer = L.layerGroup().addTo(mapInstance);
         }
 
@@ -713,27 +570,22 @@
         window.app.showHistoryOnMap = (lat, lon) => {
             window.app.switchTab('map');
             mapInstance.setView([lat, lon], 18);
-            // Ya no creamos un marcador individual ni borramos la capa
-            // Simplemente centramos el mapa donde está el punto en el historial completo
         };
         
-        // --- NUEVO: Función para dibujar todos los puntos ---
         window.renderMapPoints = () => {
             if(!mapInstance || !historyLayer) return;
             historyLayer.clearLayers();
 
-            // Dibujar línea de ruta (opcional pero recomendada para ver trayectoria)
             const latlngs = window.cachedRoutes.map(r => [r.lat, r.lon]);
             if(latlngs.length > 0) {
                 L.polyline(latlngs, {color: 'rgba(0, 255, 255, 0.5)', weight: 2, dashArray: '5, 5'}).addTo(historyLayer);
             }
 
             window.cachedRoutes.forEach(r => {
-                // Determinar color según estado del motor (si existe en el string)
                 const color = r.dateStr.includes("Motor ON") ? '#00ff00' : (r.dateStr.includes("Motor OFF") ? '#ff0000' : '#00ffff');
                 
                 const marker = L.circleMarker([r.lat, r.lon], {
-                    radius: 3, // REDUCIDO A 3 para que sean puntitos pequeños
+                    radius: 3, 
                     fillColor: color,
                     color: '#fff',
                     weight: 1,
@@ -741,7 +593,6 @@
                     fillOpacity: 0.8
                 });
 
-                // Popup estilizado
                 marker.bindPopup(`
                     <div class="text-center">
                         <p class="font-bold text-[10px] text-gray-800">${r.dateStr}</p>
@@ -778,7 +629,7 @@
         window.renderRoutes = (routes) => {
             const list = document.getElementById('routes-list');
             if(routes.length === 0) {
-                list.innerHTML = '<div class="text-center py-10 text-gray-600 text-xs italic">No hay rutas registradas aún.</div>';
+                list.innerHTML = '<div class="text-center py-10 text-gray-600 text-xs italic">No hay rutas registradas en esta sesión.</div>';
                 return;
             }
             list.innerHTML = routes.map(r => `
